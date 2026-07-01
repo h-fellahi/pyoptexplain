@@ -1,0 +1,94 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyoptexplain"
+dynamic = ["version"]
+description = "Practitioner-first post-optimization analysis for linear, quadratic, and mixed-integer optimization."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [
+    {name = "pyoptexplain contributors"},
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "numpy",
+    "scipy",
+    "pandas",
+    "highspy",
+    "osqp",
+    "xarray",
+]
+
+[project.optional-dependencies]
+cvxpy = [
+    "cvxpy",
+]
+gurobi = [
+    "gurobipy",
+]
+highs = [
+    "highspy",
+]
+osqp = [
+    "osqp",
+]
+cplex = [
+    "cplex",
+    "docplex",
+]
+scip = [
+    "pyscipopt>=4.2.0",
+]
+pyomo = [
+    "pyomo",
+]
+ortools = [
+    # MathOpt Python bindings (quadratic inspection) require ortools>=9.8, which
+    # also pulls pandas>=2. On Python 3.9 pip resolves this to the 9.11.x line
+    # (9.12+ requires Python>=3.10).
+    "ortools>=9.8",
+]
+plot = [
+    "matplotlib",
+]
+dev = [
+    "build",
+    "pytest",
+    "pyflakes",
+    "twine",
+]
+
+[project.urls]
+Homepage = "https://github.com/h-fellahi/pyoptexplain"
+Repository = "https://github.com/h-fellahi/pyoptexplain"
+Issues = "https://github.com/h-fellahi/pyoptexplain/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.dynamic]
+version = {attr = "pyoptexplain._version.__version__"}
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]
+testpaths = ["tests"]
+# Treat warnings as errors so regressions surface, but ignore known
+# third-party deprecations we do not control (raised at import/collection
+# by osqp, pyomo, xarray, and pandas on this dependency set).
+filterwarnings = [
+    "error",
+    "ignore:.*distutils Version classes:DeprecationWarning",
+    "ignore:.*find_common_type:DeprecationWarning",
+    "ignore:.*cumproduct:DeprecationWarning",
+]

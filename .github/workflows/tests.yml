@@ -1,0 +1,116 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  core:
+    name: Core / Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m compileall -q src tests
+      - run: python -W error -m pytest -q
+
+  cvxpy:
+    name: CVXPY / Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e ".[dev,cvxpy]"
+      - run: python -m pip install "cvxpy>=1.7,<1.8"
+      - run: python -m compileall -q src tests
+      - run: python -W error -m pytest -q
+
+  gurobi:
+    name: Gurobi / Python 3.11
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e ".[dev,gurobi]"
+      - run: python -m compileall -q src tests
+      - run: python -W error -m pytest -q
+
+  scip:
+    name: SCIP / Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e ".[dev,scip]"
+      - run: python -c "import pyscipopt; print(pyscipopt.__version__)"
+      - run: python -m compileall -q src tests
+      - run: python -W error -m pytest -q tests/unit/solvers/backends/test_scip_backend.py tests/unit/solvers/test_backend.py tests/integration/workflows/test_miqp_workflow.py
+      - run: python -W error -m pytest -q
+
+  cplex:
+    name: CPLEX / Python 3.11
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e ".[dev,cplex]"
+      - run: python -m compileall -q src tests
+      - run: python -W error -m pytest -q
+
+  package-smoke:
+    name: Package smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade pip build
+      - run: python -m build
+      - name: Test built wheel via the public API
+        run: |
+          python -m venv .smoke-venv
+          WHEEL=$(find dist -name '*.whl' -print -quit)
+          PY=.smoke-venv/bin/python
+          $PY -m pip install --upgrade pip
+          $PY -m pip install "$WHEEL"
+          $PY -c "import pyoptexplain"
+          $PY -c "from pyoptexplain.solvers import CPLEXBackend, GurobiBackend, HiGHSBackend, OSQPBackend, SCIPBackend"
+          # Base wheel: matrix LP / MILP (HiGHS) and QP (OSQP)
+          $PY -c 'from pyoptexplain import Analyzer, LinearMatrixProblemHandle as H; r=Analyzer(H(sense="max",c=[40,30],A_ub=[[2,1],[1,2]],b_ub=[100,80],bounds=[(0,None),(0,None)],inequality_names=["labor","material"]).linear_representation()).solve(); assert abs(r.objective_value-2200)<1e-6; print("linear matrix OK")'
+          $PY -c 'from pyoptexplain import Analyzer, LinearMatrixProblemHandle as H; r=Analyzer(H(sense="max",c=[1,1],A_ub=[[1,1]],b_ub=[1.5],variable_types=["integer","integer"],bounds=[(0,None),(0,None)],inequality_names=["c"]).linear_representation()).solve(); assert r.status=="optimal"; print("milp matrix OK")'
+          $PY -c 'from pyoptexplain import Analyzer, QuadraticMatrixProblemHandle as H; r=Analyzer(H(sense="min",Q=[[2,0],[0,2]],c=[0,0],A_ub=[[-1,-1]],b_ub=[-1],bounds=[(None,None),(None,None)],inequality_names=["c"]).quadratic_representation()).solve(); assert r.status=="optimal"; print("qp matrix OK")'
+          # With SCIP: mixed-integer quadratic
+          $PY -m pip install "${WHEEL}[scip]"
+          $PY -c 'from pyoptexplain import Analyzer, QuadraticMatrixProblemHandle as H; r=Analyzer(H(sense="min",Q=[[2,0],[0,2]],c=[0,0],A_ub=[[-1,-1]],b_ub=[-1],variable_types=["integer","integer"],bounds=[(0,None),(0,None)],inequality_names=["c"]).quadratic_representation()).solve(); assert r.status=="optimal"; print("miqp matrix OK")'
+          # With CVXPY: native-front inspection
+          $PY -m pip install "${WHEEL}[cvxpy]" "cvxpy>=1.7,<1.8"
+          $PY -c 'import cvxpy as cp; from pyoptexplain import Analyzer, CvxpyProblemHandle; x=cp.Variable(2,nonneg=True); con=[2*x[0]+x[1]<=100, x[0]+2*x[1]<=80]; p=cp.Problem(cp.Maximize(40*x[0]+30*x[1]),con); h=CvxpyProblemHandle(p,variables={"x":x},constraints={"labor":con[0],"material":con[1]}); r=Analyzer(h.linear_representation()).solve(); assert abs(r.objective_value-2200)<1e-3; print("cvxpy linear OK")'
