@@ -37,7 +37,7 @@ import os
 import time
 import warnings
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 import numpy as np
 import pandas as pd
@@ -146,14 +146,6 @@ def param_cases(b: np.ndarray, n_scen: int) -> dict[str, ScenarioCase]:
     return {f"s{k}": ScenarioCase((SetParameter("b", p(k)),)) for k in range(n_scen)}
 
 
-# --------------------------------------------------------------------------- #
-# model builders (bare solver object) and wrappers (-> scenario rep)
-#
-# Each native front splits into model_*(p) -> bare model, and wrap_*(model) ->
-# scenario representation, so the harness can time the build and the wrap
-# separately. The matrix path has no separable model: the arrays are the model,
-# so model_matrix is a no-op and wrap_matrix builds the certified rep.
-# --------------------------------------------------------------------------- #
 def model_matrix(p: Problem) -> Problem:
     return p
 
@@ -278,9 +270,6 @@ def wrap_cvxpy(model):
     ).scenario_representation()
 
 
-# --------------------------------------------------------------------------- #
-# a measurable route bundles model build, rep wrap, the run, and the cases
-# --------------------------------------------------------------------------- #
 @dataclass
 class Route:
     klass: str
@@ -414,11 +403,6 @@ def qp_routes(p: Problem, integer: bool = False) -> list[Route]:
     routes = [
         native_route(klass, "Gurobi", lambda: model_gurobi(p), wrap_gurobi, cases),
         native_route(klass, "CPLEX", lambda: model_cplex(p), wrap_cplex, cases),
-        # cvxpy as a native scenario representation driven by OSQP, the same
-        # solver as the structured OSQP route below. cvxpy registers the
-        # right-hand side as a DPP Parameter, so the scenario sweep updates it
-        # without re-canonicalizing. OSQP is a continuous-QP solver, so this
-        # route is offered only for the non-integer tier.
         native_route(klass, "OSQP", lambda: model_cvxpy(p, "OSQP"), wrap_cvxpy, pcases)
         if not integer else None,
         matrix_route(klass, "Gurobi", p, GurobiBackend()),
@@ -527,18 +511,6 @@ def expcone_native_route(n: int, solver: str = "CLARABEL", seed: int = 0) -> Rou
     return native_route("exp-cone", solver, make_model, wrap, cases)
 
 
-# --------------------------------------------------------------------------- #
-# non-extractable models: conic / quadratically-constrained and nonlinear
-#
-# These programs carry a quadratic, second-order-cone, exponential-cone or
-# general nonlinear constraint, so they have no linear or quadratic matrix form:
-# linear_representation()/quadratic_representation() refuse them. The native
-# scenario representation is then the only structured route. Each backend sweeps
-# the quantity natural to it: Gurobi and CPLEX tighten a linear budget in the
-# second-order-cone epigraph (an in-place right-hand-side edit is rejected on the
-# quadratic block itself), cvxpy assigns the cone-budget Parameter, and Pyomo and
-# ipopt shift the nonlinear constraint's right-hand side.
-# --------------------------------------------------------------------------- #
 def qcp_gurobi_route(n: int, seed: int = 0) -> Route:
     """Gurobi second-order-cone program in epigraph form (a quadratic ball
     constraint plus a linear budget). The matrix path is refused; the native
@@ -609,7 +581,7 @@ def soc_cvxpy_route(n: int, solver: str = "CLARABEL", seed: int = 0) -> Route:
     rng = np.random.default_rng(seed)
     a = rng.uniform(0.5, 1.5, n)
     c = rng.uniform(1.0, 3.0, n)
-    R = float(n) ** 0.5            # Euclidean budget that binds inside the box
+    R = float(n) ** 0.5
 
     def make_model():
         import cvxpy as cp
@@ -730,25 +702,6 @@ def conic_refusal_table(n: int = 8) -> pd.DataFrame:
     ).assign(matrix_path=lambda d: "refused: " + d["matrix_path"])
 
 
-# --------------------------------------------------------------------------- #
-# external baseline: how a practitioner gets a repeated-solve answer today
-#
-# Three reference points are timed on the same right-hand-side sweep and verified
-# to return the same objective on every scenario:
-#
-#   1. direct solver library (the floor) -- a hand-written loop calling the bare
-#      solver API (gurobipy, docplex, highspy), editing the right-hand side and
-#      re-optimizing the warm model in place, with no pyoptexplain on the path;
-#   2. modeling language -- a Pyomo model re-exported on every solve, and a cvxpy
-#      problem driven by a DPP Parameter, both outside pyoptexplain;
-#   3. pyoptexplain reuse -- the structured matrix scenario representation.
-#
-# pyoptexplain is a layer above the solver, not a solver, so the bare re-optimize
-# is the floor and the most the reuse path can do is approach it; the comparison
-# shows it stays within a small factor of that floor while delivering the full
-# diagnostic certificate the floor does not, and beats the modeling-language
-# routes that pay a per-solve translation.
-# --------------------------------------------------------------------------- #
 def _con0_deltas(n_scen: int) -> list[float]:
     """The same right-hand-side perturbations of block ``con0`` that
     :func:`rhs_cases` feeds the scenario representations, so the hand-written
@@ -810,6 +763,31 @@ def direct_gurobi_floor(p: Problem, deltas, reps: int):
         mo, x, cons = model_gurobi(p); con0 = cons["con0"]; b0 = con0.RHS; objs = []
         for d in deltas:
             con0.RHS = b0 + d; mo.optimize(); objs.append(mo.ObjVal)
+        return objs
+
+    t = _best(run, reps)
+    return t / len(deltas) * 1e3, np.array(run())
+
+
+def direct_gurobi_multiscenario(p: Problem, deltas, reps: int):
+    """Gurobi's purpose-built multi-scenario facility: load the whole
+    right-hand-side batch onto ``con0`` through ``NumScenarios`` and the
+    per-scenario ``ScenNRHS`` attribute, solve every scenario together in a
+    single ``optimize`` pass, and read each objective back from ``ScenNObjVal``.
+    This is the solver-side batch route the reuse path is contrasted against in
+    Section 7: confined to Gurobi and returning objectives only, with no
+    certified per-scenario report."""
+    def run():
+        mo, x, cons = model_gurobi(p); con0 = cons["con0"]; b0 = con0.RHS
+        mo.NumScenarios = len(deltas)
+        for i, d in enumerate(deltas):
+            mo.Params.ScenarioNumber = i
+            con0.ScenNRHS = b0 + d
+        mo.optimize()
+        objs = []
+        for i in range(len(deltas)):
+            mo.Params.ScenarioNumber = i
+            objs.append(mo.ScenNObjVal)
         return objs
 
     t = _best(run, reps)
@@ -971,6 +949,7 @@ def baseline_table(p: Problem, n_scen: int = 20, reps: int = 3,
             ("direct solver library (floor)", "highspy", "HiGHS", direct_highspy_floor),
             ("direct solver library (floor)", "gurobipy", "Gurobi", direct_gurobi_floor),
             ("direct solver library (floor)", "docplex", "CPLEX", direct_cplex_floor),
+            ("native multi-scenario", "gurobipy (multi-scenario)", "Gurobi", direct_gurobi_multiscenario),
             ("modeling language", "Pyomo (re-export)", "HiGHS", pyomo_reexport_floor),
             ("modeling language", "cvxpy (Parameter)", "HiGHS", cvxpy_param_floor),
             ("modeling language", "OR-Tools (re-export)", "HiGHS", ortools_reexport_floor),
@@ -1017,15 +996,96 @@ def amortization(route: Route, n_values, reps: int = 2) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------- #
-# constraint-removal study: rebuild-and-resolve versus in-place deactivation
+# N-sweep with a seed axis: median + interquartile range across instances
 #
-# A removal scenario drops one inequality constraint. The naive answer rebuilds
-# the representation with the row physically removed and solves cold. The
-# structured scenario path instead frees the row in place (its right-hand side is
-# set to infinity), which preserves every dimension, so the certificate and the
-# warm session are reused exactly as for a right-hand-side shift. Both reach the
-# same optimum; only the bookkeeping differs.
+# ``amortization`` above sweeps N on a single generated instance, and every
+# timing inside it is the best of a few repetitions (``_best``), which removes
+# per-run scheduler noise but says nothing about how the crossover behaves on a
+# different draw of the same size. ``seed_amortization`` adds the orthogonal
+# axis the study needs: for each N it regenerates the problem under several
+# seeds at a *fixed* size, times each instance (still best-of-reps to keep the
+# per-instance measurement clean), and reports the median and interquartile
+# range across instances. The two axes are kept separate on purpose: best-of-
+# reps is instrument denoising, the seed spread is the instance-to-instance
+# variation the paper reports. The size (m, n) is a parameter, so a larger
+# instance drops in by changing the call, not the harness.
 # --------------------------------------------------------------------------- #
+def _med_iqr(vals: Sequence[float]) -> tuple[float, float, float]:
+    """Median and (q25, q75) of the finite numeric entries, NaNs if none."""
+    a = np.asarray(
+        [v for v in vals if isinstance(v, (int, float)) and np.isfinite(v)],
+        dtype=float,
+    )
+    if a.size == 0:
+        return (float("nan"), float("nan"), float("nan"))
+    return (
+        float(np.median(a)),
+        float(np.percentile(a, 25)),
+        float(np.percentile(a, 75)),
+    )
+
+
+def seed_amortization(
+    route_factory: Callable[[Problem], Route],
+    *,
+    m: int,
+    n: int,
+    quad: bool = False,
+    integer: bool = False,
+    n_values: Sequence[int] = (1, 5, 20, 50, 100, 200),
+    seeds: Sequence[int] = (0, 1, 2, 3, 4),
+    reps: int = 2,
+) -> pd.DataFrame:
+    """Per-scenario naive/rep cost and speedup versus N, median + IQR over seeds.
+
+    For each N in ``n_values`` and each seed in ``seeds`` a fresh problem of the
+    fixed ``(m, n)`` size is generated, the route is built from it by
+    ``route_factory``, and ``time_tiers`` measures the per-scenario naive and
+    rep costs. Across seeds the median and interquartile range are reported, so
+    the amortization curve and its crossover rest on a distribution of instances
+    rather than one draw. Seeds whose measurement errors out (reported as
+    ``ERR:*`` by ``time_tiers``) are dropped from the aggregate and counted in
+    ``seeds_ok``.
+
+    ``route_factory`` maps a generated ``Problem`` to a ``Route`` so the caller
+    fixes the class and solver, for example
+    ``lambda p: matrix_route("LP", "HiGHS (matrix)", p, HiGHSBackend())``. A
+    fresh backend per instance keeps sessions from leaking across seeds. Heavy
+    native fronts should use fewer seeds or a smaller ``n_values`` tail.
+    """
+    rows = []
+    for n_scen in n_values:
+        rep_vals: list[float] = []
+        naive_vals: list[float] = []
+        speedups: list[float] = []
+        klass = solver = ""
+        for s in seeds:
+            p = make_problem(m, n, quad=quad, integer=integer, seed=s)
+            route = route_factory(p)
+            klass, solver = route.klass, route.solver
+            t = time_tiers(route, n_scen, reps)
+            rep, naive = t["rep_ms"], t["naive_ms"]
+            rep_ok = isinstance(rep, (int, float))
+            naive_ok = isinstance(naive, (int, float))
+            if rep_ok:
+                rep_vals.append(rep)
+            if naive_ok:
+                naive_vals.append(naive)
+            if rep_ok and naive_ok and rep:
+                speedups.append(naive / rep)
+        rm, rlo, rhi = _med_iqr(rep_vals)
+        nm, nlo, nhi = _med_iqr(naive_vals)
+        sm, slo, shi = _med_iqr(speedups)
+        rows.append({
+            "class": klass, "solver": solver, "N": n_scen,
+            "seeds_ok": f"{len(rep_vals)}/{len(seeds)}",
+            "naive_ms": round(nm, 2), "naive_iqr": f"{round(nlo, 2)}-{round(nhi, 2)}",
+            "rep_ms": round(rm, 2), "rep_iqr": f"{round(rlo, 2)}-{round(rhi, 2)}",
+            "speedup": round(sm, 1), "speedup_iqr": f"{round(slo, 1)}-{round(shi, 1)}",
+        })
+    return pd.DataFrame(rows)
+
+
 def remove_cases(n_scen: int, m: int) -> dict[str, ScenarioCase]:
     """N scenarios, each removing one inequality block, cycling over the rows."""
     return {

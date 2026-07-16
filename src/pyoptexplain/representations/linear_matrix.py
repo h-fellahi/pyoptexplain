@@ -482,28 +482,19 @@ class LinearMatrixRepresentation:
             generated_refs=tuple(generated_refs),
             delta=delta,
         )
-        return LinearMatrixRepresentation(
-            sense=self.sense,
-            c=self.c,
-            variable_types=self.variable_types,
+        return replace(
+            self,
             A_ub=A_ub,
             b_ub=b_ub,
             A_eq=A_eq,
             b_eq=b_eq,
-            bounds=self.bounds,
-            variable_names=self.variable_names,
             inequality_names=inequality_names,
             equality_names=equality_names,
             constraint_groups=_groups_after_replacements(
                 self.constraint_groups,
                 replacements,
             ),
-            constraint_blocks=self.constraint_blocks,
             certificate=certificate,
-            objective_constant=self.objective_constant,
-            metadata=self.metadata,
-            variable_blocks=self.variable_blocks,
-            variable_groups=self.variable_groups,
         )
 
     def with_removed_block(self, block_name: str) -> LinearMatrixRepresentation:
@@ -569,25 +560,17 @@ class LinearMatrixRepresentation:
             removed_ineq_indexes=ineq_indexes,
             removed_eq_indexes=eq_indexes,
         )
-        return LinearMatrixRepresentation(
-            sense=self.sense,
-            c=self.c,
-            variable_types=self.variable_types,
+        return replace(
+            self,
             A_ub=A_ub,
             b_ub=b_ub,
             A_eq=A_eq,
             b_eq=b_eq,
-            bounds=self.bounds,
-            variable_names=self.variable_names,
             inequality_names=inequality_names,
             equality_names=equality_names,
             constraint_groups=constraint_groups,
             constraint_blocks=remaining_blocks,
             certificate=certificate,
-            objective_constant=self.objective_constant,
-            metadata=self.metadata,
-            variable_blocks=self.variable_blocks,
-            variable_groups=self.variable_groups,
         )
 
     def with_removed_variable(self, variable_name: str, *, value: float) -> LinearMatrixRepresentation:
@@ -606,8 +589,8 @@ class LinearMatrixRepresentation:
             problem_class=context.problem_class_linear,
             value=context.value,
         )
-        return LinearMatrixRepresentation(
-            sense=self.sense,
+        return replace(
+            self,
             c=context.c_remaining,
             variable_types=context.variable_types,
             A_ub=context.A_ub,
@@ -616,13 +599,10 @@ class LinearMatrixRepresentation:
             b_eq=context.b_eq,
             bounds=context.bounds,
             variable_names=context.variable_names,
-            inequality_names=self.inequality_names,
-            equality_names=self.equality_names,
             constraint_groups=context.constraint_groups,
             constraint_blocks=context.constraint_blocks,
             certificate=certificate,
             objective_constant=objective_constant,
-            metadata=self.metadata,
             variable_blocks=context.variable_blocks,
             variable_groups=context.variable_groups,
         )

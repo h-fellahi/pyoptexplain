@@ -21,6 +21,7 @@ objective-coefficient change) fall back to the full per-case derivation.
 from __future__ import annotations
 
 import dataclasses
+from functools import cached_property
 from typing import Any
 
 import numpy as np
@@ -211,7 +212,13 @@ class _StructuredScenarioMixin:
     derivation.
     """
 
-    def _scenario_maps(self) -> dict[str, tuple[str, list[int]]]:
+    @cached_property
+    def _rhs_rows(self) -> dict[str, tuple[str, list[int]]]:
+        # Lazily derived so that every construction path keeps the scenario
+        # surface: ``dataclasses.replace`` and explicit subclass constructions
+        # run only the dataclass ``__init__`` and never call ``from_matrix``,
+        # so a scenario map materialised only there would silently vanish on
+        # the first derived case.
         rhs_rows: dict[str, tuple[str, list[int]]] = {}
         for block in self.constraint_blocks:
             refs = self.certificate.refs_for(block.id)
@@ -222,7 +229,8 @@ class _StructuredScenarioMixin:
                 rhs_rows[block.name] = ("b_eq", _ordered_row_indexes(refs, kind="eq_row", operation="RHS changes"))
         return rhs_rows
 
-    def _variable_position_map(self) -> dict[str, int]:
+    @cached_property
+    def _variable_positions(self) -> dict[str, int]:
         return {str(name): index for index, name in enumerate(self.variable_names)}
 
     def _lean_handler_for(self, change: Any) -> _LeanChange | None:
@@ -266,6 +274,9 @@ class QuadraticMatrixScenarioRepresentation(_StructuredScenarioMixin, QuadraticM
     """At-scale scenario surface over an extracted quadratic matrix representation."""
 
     representation_kind = "quadratic_matrix_scenario"
+    # A derivation that drops the quadratic term lands on the linear scenario
+    # sibling, keeping the at-scale surface (see QuadraticMatrixRepresentation).
+    _linear_counterpart = LinearMatrixScenarioRepresentation
 
     @classmethod
     def from_matrix(cls, representation: QuadraticMatrixRepresentation) -> "QuadraticMatrixScenarioRepresentation":
@@ -278,6 +289,4 @@ def _from_matrix(cls: type, representation: Any) -> Any:
     # the certificate keeps the base matrix kind (both base classes validate the
     # certificate against the base representation kind, not the subclass).
     instance = cls(**{field.name: getattr(representation, field.name) for field in dataclasses.fields(representation)})
-    instance._rhs_rows = instance._scenario_maps()
-    instance._variable_positions = instance._variable_position_map()
     return instance

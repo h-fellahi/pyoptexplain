@@ -9,6 +9,7 @@ import pandas as pd
 
 from pyoptexplain.analysis.diagnostics._common import (
     _block_for_reported_constraint,
+    _block_index_by_name,
     _dual_source,
 )
 from pyoptexplain.analysis.diagnostics.rows import (
@@ -146,9 +147,11 @@ def dual_table(representation: Any, result: SolveResult) -> pd.DataFrame:
     if constraints.empty:
         return pd.DataFrame(columns=DUAL_COLUMNS)
     certificate = representation.certificate
+    block_index = _block_index_by_name(representation)
+    is_mip = bool(getattr(representation, "is_mip", False))
     rows = []
     for row in constraints.to_dict(orient="records"):
-        block = _block_for_reported_constraint(representation, row["name"])
+        block = _block_for_reported_constraint(representation, row["name"], block_index)
         refs = certificate.refs_for(block.id) if block is not None else ()
         rows.append(
             {
@@ -156,7 +159,7 @@ def dual_table(representation: Any, result: SolveResult) -> pd.DataFrame:
                 "type": row["type"],
                 "group": row["group"],
                 "dual": row["dual"],
-                "dual_source": _dual_source(representation, result, refs),
+                "dual_source": _dual_source(representation, result, refs, is_mip),
                 "certificate_status": certificate.status,
                 "problem_class": certificate.problem_class,
                 "mapped_to_representation": bool(refs),

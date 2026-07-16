@@ -69,6 +69,10 @@ class QuadraticMatrixRepresentation:
     variable_groups: Mapping[str, Sequence[str]] | None = None
 
     representation_kind = "quadratic_matrix"
+    # Class a derivation lands on when the quadratic term vanishes (QP -> LP).
+    # The scenario subclass points this at its linear scenario sibling so the
+    # at-scale scenario surface survives the transition.
+    _linear_counterpart = LinearMatrixRepresentation
 
     def __post_init__(self) -> None:
         if self.sense not in {"min", "max"}:
@@ -458,7 +462,7 @@ class QuadraticMatrixRepresentation:
                 problem_class=context.problem_class_linear,
                 value=context.value,
             )
-            return LinearMatrixRepresentation(
+            return self._linear_counterpart(
                 sense=self.sense,
                 c=new_c,
                 variable_types=context.variable_types,
@@ -491,8 +495,8 @@ class QuadraticMatrixRepresentation:
             problem_class=problem_class,
             value=context.value,
         )
-        return QuadraticMatrixRepresentation(
-            sense=self.sense,
+        return replace(
+            self,
             Q=new_Q,
             c=new_c,
             variable_types=context.variable_types,
@@ -502,13 +506,10 @@ class QuadraticMatrixRepresentation:
             b_eq=context.b_eq,
             bounds=context.bounds,
             variable_names=context.variable_names,
-            inequality_names=self.inequality_names,
-            equality_names=self.equality_names,
             constraint_groups=context.constraint_groups,
             constraint_blocks=context.constraint_blocks,
             certificate=certificate,
             objective_constant=new_constant,
-            metadata=self.metadata,
             variable_blocks=context.variable_blocks,
             variable_groups=context.variable_groups,
         )
@@ -528,6 +529,8 @@ class QuadraticMatrixRepresentation:
         )
 
     def _linear_surrogate(self) -> LinearMatrixRepresentation:
+        # Internal intermediate only: _from_linear immediately promotes the
+        # result back to this class, so the plain linear class suffices here.
         return LinearMatrixRepresentation(
             sense=self.sense,
             c=self.c,
@@ -553,9 +556,11 @@ class QuadraticMatrixRepresentation:
         self,
         representation: LinearMatrixRepresentation,
     ) -> QuadraticMatrixRepresentation:
-        return QuadraticMatrixRepresentation(
+        # Copy of self (Q kept) with every linear field taken from the derived
+        # linear representation.
+        return replace(
+            self,
             sense=representation.sense,
-            Q=self.Q,
             c=representation.c,
             variable_types=representation.variable_types,
             A_ub=representation.A_ub,

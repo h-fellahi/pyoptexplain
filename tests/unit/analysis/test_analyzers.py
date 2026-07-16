@@ -310,6 +310,88 @@ def test_matrix_scenarios_reject_native_only_changes():
         Analyzer(_lp_scenario()).run_scenarios({"bad": ScenarioCase((SetParameter("p", 1.0),))})
 
 
+# --- Derivation closure: with_* keeps the structured scenario surface ----------
+def _two_var_qp_scenario():
+    # min x^2 - 4x + y  s.t.  x + y <= 5 (cap): quadratic only in x, so removing
+    # x lowers the derived rep from quadratic to linear.
+    rep = QuadraticMatrixProblemHandle(
+        sense="min", Q=[[2.0, 0.0], [0.0, 0.0]], c=[-4.0, 1.0],
+        A_ub=[[1.0, 1.0]], b_ub=[5.0], bounds=[(-10.0, 10.0), (0.0, 10.0)],
+        variable_names=["x", "y"], inequality_names=["cap"],
+    ).quadratic_representation()
+    return QuadraticMatrixScenarioRepresentation.from_matrix(rep)
+
+
+_CLOSURE_CASES = {
+    # replace-based derivations keep type(self) but historically dropped the
+    # scenario maps, which are built only in from_matrix.
+    "linear_changed_block_rhs": (
+        _lp_scenario, lambda r: r.with_changed_block_rhs("cap", delta=1.0),
+        LinearMatrixScenarioRepresentation),
+    "linear_relaxed_block": (
+        _lp_scenario, lambda r: r.with_relaxed_block("cap", delta=1.0),
+        LinearMatrixScenarioRepresentation),
+    "linear_objective_coefficient": (
+        _lp_scenario, lambda r: r.with_objective_coefficient("x", delta=1.0),
+        LinearMatrixScenarioRepresentation),
+    "linear_variable_bounds": (
+        _lp_scenario, lambda r: r.with_variable_bounds("x", lower=0.0, upper=8.0),
+        LinearMatrixScenarioRepresentation),
+    "linear_changed_variable_bounds": (
+        _lp_scenario, lambda r: r.with_changed_variable_bounds("x", upper_delta=1.0),
+        LinearMatrixScenarioRepresentation),
+    "milp_relaxed_integrality": (
+        _milp_scenario, lambda r: r.with_relaxed_integrality(),
+        LinearMatrixScenarioRepresentation),
+    # explicit-construction derivations historically downgraded to the plain
+    # matrix class, losing the scenario surface entirely.
+    "linear_removed_block": (
+        _lp_scenario, lambda r: r.with_removed_block("cap"),
+        LinearMatrixScenarioRepresentation),
+    "quadratic_changed_block_rhs": (
+        _two_var_qp_scenario, lambda r: r.with_changed_block_rhs("cap", delta=1.0),
+        QuadraticMatrixScenarioRepresentation),
+    "quadratic_removed_block": (
+        _two_var_qp_scenario, lambda r: r.with_removed_block("cap"),
+        QuadraticMatrixScenarioRepresentation),
+    "quadratic_to_quadratic_removed_variable": (
+        _two_var_qp_scenario, lambda r: r.with_removed_variable("y", value=1.0),
+        QuadraticMatrixScenarioRepresentation),
+    "quadratic_to_linear_removed_variable": (
+        _two_var_qp_scenario, lambda r: r.with_removed_variable("x", value=1.0),
+        LinearMatrixScenarioRepresentation),
+    # exercises the linear-surrogate round trip (_linear_surrogate/_from_linear).
+    "miqp_relaxed_integrality": (
+        lambda: QuadraticMatrixScenarioRepresentation.from_matrix(_miqp()),
+        lambda r: r.with_relaxed_integrality(),
+        QuadraticMatrixScenarioRepresentation),
+}
+
+
+@pytest.mark.parametrize("case", list(_CLOSURE_CASES), ids=list(_CLOSURE_CASES))
+def test_scenario_derivation_keeps_the_structured_surface(case):
+    fixture, derive, expected_type = _CLOSURE_CASES[case]
+    derived = derive(fixture())
+
+    # The derived representation stays a structured scenario rep of the right
+    # kind (a Q->L derivation lands on the linear scenario sibling, not the
+    # plain matrix class).
+    assert type(derived) is expected_type
+
+    # The scenario maps survive the derivation, rebuilt lazily rather than
+    # dropped. Both accesses would raise AttributeError before the fix.
+    assert derived._variable_positions == {
+        str(name): index for index, name in enumerate(derived.variable_names)
+    }
+    assert isinstance(derived._rhs_rows, dict)
+
+    # And they are functionally intact: a right-hand-side change on a surviving
+    # block is still lean-eligible (routed through the scenario maps).
+    surviving_blocks = {block.name for block in derived.constraint_blocks}
+    if "cap" in surviving_blocks:
+        assert derived.can_lean([ChangeRHS("cap", 1.0)])
+
+
 # --- ScenarioAnalyzer: native mutation (contrast with the matrix path) --------
 def _cvxpy_scenario():
     cp = pytest.importorskip("cvxpy")

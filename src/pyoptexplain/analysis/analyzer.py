@@ -159,9 +159,12 @@ class Analyzer(ABC):
     def duals(self):
         """Return unambiguous block-level dual values and their provenance.
 
-        Multi-component inequality blocks report a scalar only when their nonzero
-        component-dual magnitudes agree; other multi-component blocks remain
-        unaggregated (use :meth:`dual_details`).
+        A multi-component inequality block reports a scalar only when it is
+        provably sound: the block marginal equals a single component dual for a
+        single-row block, and is 0.0 when every component is inactive. Any other
+        multi-component block withholds the scalar (NaN), because the marginal
+        value of its shared right-hand side depends on row provenance the
+        certificate does not record; use :meth:`dual_details` for the components.
         """
         return dual_table(self.representation, self.solve())
 

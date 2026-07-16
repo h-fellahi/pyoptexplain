@@ -8,3 +8,15 @@ build/
 
 # macOS
 .DS_Store
+
+# Internal development notes, not distributed
+PROJECT_CONTEXT.md
+SESSION_HANDOFF.md
+TODO.md
+SCENARIO_CLEANUP_PLAN.md
+limitations_notes.md
+
+# Secrets — never commit tokens/credentials
+API_token.txt
+*token*.txt
+.pypirc
