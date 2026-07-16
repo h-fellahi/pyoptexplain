@@ -14,11 +14,12 @@ import pandas as pd
 from pyoptexplain.analysis.diagnostics._common import (
     _array_value,
     _block_for_reported_constraint,
+    _block_index_by_name,
     _block_observations,
     _bound_value,
-    _consensus_component_dual,
     _dual_source,
     _is_within_tolerance,
+    _sound_block_dual,
     _with_block_observation,
 )
 from pyoptexplain.core.results import SolveResult
@@ -188,7 +189,7 @@ def _linear_multi_inequality_row(representation: LinearMatrixRepresentation, res
     return _constraint_row(
         block=block,
         slack=slack,
-        dual=_consensus_component_dual(
+        dual=_sound_block_dual(
             [result.constraint_duals.get(row_name, np.nan) for row_name in row_names],
             tol=tol,
         ),
@@ -228,6 +229,7 @@ def _linear_multi_equality_row(representation: LinearMatrixRepresentation, resul
 def linear_dual_detail_rows(representation: Any, result: SolveResult) -> list[dict[str, Any]]:
     rows = []
     certificate = representation.certificate
+    is_mip = bool(getattr(representation, "is_mip", False))
     for block in representation.constraint_blocks:
         for ref in certificate.refs_for(block.id):
             detail_name, dual = _linear_ref_dual(representation, result, ref)
@@ -242,6 +244,7 @@ def linear_dual_detail_rows(representation: Any, result: SolveResult) -> list[di
                     dual=dual,
                     mapped=True,
                     refs=(ref,),
+                    is_mip=is_mip,
                 )
             )
     for component_id, refs in representation.certificate.internal_mappings.items():
@@ -258,6 +261,7 @@ def linear_dual_detail_rows(representation: Any, result: SolveResult) -> list[di
                     dual=dual,
                     mapped=True,
                     refs=(ref,),
+                    is_mip=is_mip,
                 )
             )
     return rows
@@ -337,8 +341,10 @@ def block_constraint_table(representation: Any, result: SolveResult, *, tol: flo
 def backend_dual_detail_rows(representation: Any, result: SolveResult) -> list[dict[str, Any]]:
     rows = []
     certificate = representation.certificate
+    block_index = _block_index_by_name(representation)
+    is_mip = bool(getattr(representation, "is_mip", False))
     for detail_name, dual in result.constraint_duals.items():
-        block = _block_for_reported_constraint(representation, detail_name)
+        block = _block_for_reported_constraint(representation, detail_name, block_index)
         refs = certificate.refs_for(block.id) if block is not None else ()
         rows.append(
             _dual_detail_row(
@@ -351,6 +357,7 @@ def backend_dual_detail_rows(representation: Any, result: SolveResult) -> list[d
                 dual=dual,
                 mapped=bool(refs),
                 refs=refs,
+                is_mip=is_mip,
             )
         )
     return rows
@@ -375,7 +382,7 @@ def backend_variable_table(result: SolveResult) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=VARIABLE_COLUMNS)
 
 
-def _dual_detail_row(representation: Any, result: SolveResult, *, block, ref_kind: str, ref_identifier: Any, detail_name: str, dual: float, mapped: bool, refs) -> dict[str, Any]:
+def _dual_detail_row(representation: Any, result: SolveResult, *, block, ref_kind: str, ref_identifier: Any, detail_name: str, dual: float, mapped: bool, refs, is_mip: bool | None = None) -> dict[str, Any]:
     certificate = representation.certificate
     return {
         "block_id": None if block is None else block.id,
@@ -385,7 +392,7 @@ def _dual_detail_row(representation: Any, result: SolveResult, *, block, ref_kin
         "ref_identifier": ref_identifier,
         "detail_name": detail_name,
         "dual": dual,
-        "dual_source": _dual_source(representation, result, refs),
+        "dual_source": _dual_source(representation, result, refs, is_mip),
         "certificate_status": certificate.status,
         "problem_class": certificate.problem_class,
         "mapped_to_representation": mapped,

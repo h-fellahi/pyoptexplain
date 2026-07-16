@@ -163,7 +163,11 @@ def test_vector_duals_are_component_details_not_a_block_aggregate():
     assert details["dual"].tolist() == pytest.approx([1.0, 1.0])
 
 
-def test_l1_block_native_and_certified_dual_magnitudes_agree():
+def test_l1_budget_block_withholds_its_scalar_dual():
+    # An l1 budget lowers with auxiliary variables into several rows, only one
+    # of which carries the budget. The certificate does not record which, so no
+    # scalar block dual is sound: it is withheld (NaN) and the components are
+    # deferred to dual_details.
     cp = pytest.importorskip("cvxpy")
     x = cp.Variable(2, name="x")
     budget = cp.norm(x, 1) <= 1.0
@@ -173,12 +177,42 @@ def test_l1_block_native_and_certified_dual_magnitudes_agree():
         constraints={"l1_budget": budget},
     )
 
-    basic_dual = Analyzer(handle.basic_representation()).constraints().set_index("name").loc["l1_budget", "dual"]
-    linear_row = Analyzer(handle.linear_representation()).constraints().set_index("name").loc["l1_budget"]
+    linear = Analyzer(handle.linear_representation())
+    row = linear.constraints().set_index("name").loc["l1_budget"]
+    assert bool(row["binding"]) is True
+    assert np.isnan(row["dual"])
+    components = linear.dual_details()
+    assert (components["name"] == "l1_budget").any()
 
-    assert bool(linear_row["binding"]) is True
-    assert linear_row["dual"] == pytest.approx(basic_dual)
-    assert linear_row["slack"] == pytest.approx(0.0, abs=1e-7)
+
+def test_shared_rhs_block_withholds_the_coincidental_scalar_dual():
+    # A vector inequality x <= b shares one scalar right-hand side across every
+    # row (the inf-norm budget structure), so the marginal value of b is the
+    # SUM of the row duals. Here both rows bind with equal component duals, so
+    # the old magnitude-agreement aggregate returned that single value and was
+    # silently wrong by a factor of the block width. The sound rule withholds
+    # the scalar and directs to dual_details, whose components recover the sum.
+    cp = pytest.importorskip("cvxpy")
+    x = cp.Variable(2, name="x")
+    cap = x <= 1.0
+    floor = x >= 0.0
+    handle = CvxpyProblemHandle(
+        cp.Problem(cp.Minimize(-cp.sum(x)), [cap, floor]),
+        variables={"x": x},
+        constraints={"cap": cap, "floor": floor},
+    )
+
+    linear = Analyzer(handle.linear_representation())
+    row = linear.constraints().set_index("name").loc["cap"]
+    assert bool(row["binding"]) is True
+    assert np.isnan(row["dual"])
+
+    details = linear.dual_details()
+    cap_components = details.loc[details["name"] == "cap", "dual"].to_numpy()
+    assert cap_components == pytest.approx([-1.0, -1.0])
+    # The true marginal of the shared RHS is the sum, not either component: the
+    # naive aggregate would have reported a single row's value.
+    assert np.nansum(cap_components) == pytest.approx(-2.0)
 
 
 # --- Native scenarios and grids ---------------------------------------------
