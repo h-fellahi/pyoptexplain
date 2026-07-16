@@ -141,7 +141,11 @@ def test_chained_experiments_accumulate_transformation_provenance():
     assert Analyzer(relaxed).summary().loc[0, "transformation_count"] == 2
 
 
-def test_multi_row_block_aggregates_its_dual_and_keeps_row_details():
+def test_multi_row_block_withholds_its_dual_and_keeps_row_details():
+    # An absolute-value inequality |x| <= 3 lowers to two rows sharing one
+    # right-hand side. Only one row binds here, but the certificate does not
+    # record which row carries the budget, so the block marginal is not a sound
+    # scalar: the analyzer withholds it (NaN) and keeps the per-row details.
     representation = LinearMatrixProblemHandle.from_constraints(
         sense="max",
         c=[1.0],
@@ -157,7 +161,7 @@ def test_multi_row_block_aggregates_its_dual_and_keeps_row_details():
 
     constraints = analyzer.constraints()
     assert constraints["name"].tolist() == ["abs_limit"]
-    assert constraints.loc[0, "dual"] == pytest.approx(1.0)  # components agree -> aggregated
+    assert np.isnan(constraints.loc[0, "dual"])  # multi-row block -> no sound scalar
     assert len(analyzer.dual_details()) == 2  # one detail row per canonical row
 
 
